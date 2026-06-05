@@ -1,0 +1,12 @@
+{
+  "python.defaultInterpreterPath": "/home/apurva/Downloads/AI_research_assistant/.venv/bin/python",
+  "python.analysis.extraPaths": [
+    "/home/apurva/Downloads/AI_research_assistant/.venv/lib/python3.10/site-packages"
+  ],
+  "python.venvPath": "/home/apurva/Downloads/AI_research_assistant",
+  "python.venvFolders": [".venv"],
+  "python.analysis.autoSearchPaths": true,
+  "python.analysis.useLibraryCodeForTypes": true,
+  "python.analysis.diagnosticMode": "workspace",
+  "python.analysis.stubPath": "/home/apurva/Downloads/AI_research_assistant/.venv/lib/python3.10/site-packages"
+}

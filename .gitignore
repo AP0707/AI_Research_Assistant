@@ -1,0 +1,22 @@
+# environment variables — never commit these
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# Node
+node_modules/
+dist/
+.DS_Store
+
+# Docker volumes
+backend/data/
+
+# Generated files
+*.pptx
+make_ppt.py
