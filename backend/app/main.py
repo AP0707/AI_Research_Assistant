@@ -1,11 +1,18 @@
 import os
+from dotenv import load_dotenv
+load_dotenv()
+
 import asyncio
 import re
+import json
+import queue
+import threading
 from typing import List, Optional
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
@@ -17,7 +24,7 @@ from app.agents.workflow import run_research_workflow
 MAX_FILE_SIZE_MB     = 10
 MAX_FILE_SIZE_BYTES  = MAX_FILE_SIZE_MB * 1024 * 1024
 MAX_QUERY_LENGTH     = 2000
-REPORT_TIMEOUT_SEC   = 120
+REPORT_TIMEOUT_SEC   = 180
 ALLOWED_EXTENSIONS   = {'.pdf', '.doc', '.docx'}
 ALLOWED_MIME_TYPES   = {
     'application/pdf',
@@ -169,32 +176,48 @@ async def generate_research_report(request: Request, query: str, req: ResearchRe
     check_query_length(query)
     check_prompt_injection(query)
 
-    try:
-        # Guardrail: request timeout
-        result = await asyncio.wait_for(
-            asyncio.get_event_loop().run_in_executor(
-                None, run_research_workflow, query, req.document_paths
-            ),
-            timeout=REPORT_TIMEOUT_SEC,
-        )
+    progress_queue: queue.Queue = queue.Queue()
+    result_holder: dict = {}
+    error_holder: dict = {}
 
-        final_report = result.get("final_report", "").strip()
+    def progress_callback(agent_key: str, status: str):
+        progress_queue.put({"type": "progress", "agent": agent_key, "status": status})
 
-        # Guardrail: empty report detection
-        if not final_report:
-            raise HTTPException(
-                status_code=500,
-                detail="Guardrail: The AI returned an empty report. Try rephrasing your query or uploading a different document."
-            )
+    def run_workflow():
+        try:
+            result = run_research_workflow(query, req.document_paths, progress_callback)
+            final_report = result.get("final_report", "").strip()
+            if not final_report:
+                error_holder["error"] = (
+                    "Guardrail: The AI returned an empty report. "
+                    "Try rephrasing your query or uploading a different document."
+                )
+            else:
+                result_holder["report"] = final_report
+        except Exception as e:
+            error_holder["error"] = str(e)
+        finally:
+            progress_queue.put(None)  # Signal: workflow finished
 
-        return {"status": "completed", "query": query, "report": final_report}
+    worker = threading.Thread(target=run_workflow, daemon=True)
+    worker.start()
 
-    except asyncio.TimeoutError:
-        raise HTTPException(
-            status_code=504,
-            detail=f"Guardrail: Report generation timed out after {REPORT_TIMEOUT_SEC} seconds. Try a shorter query or smaller document."
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    async def event_stream():
+        while True:
+            try:
+                event = progress_queue.get(timeout=REPORT_TIMEOUT_SEC)
+            except queue.Empty:
+                yield f"data: {json.dumps({'type': 'error', 'detail': f'Report generation timed out after {REPORT_TIMEOUT_SEC}s.'})}\n\n"
+                break
+
+            if event is None:
+                # Workflow finished
+                if error_holder:
+                    yield f"data: {json.dumps({'type': 'error', 'detail': error_holder['error']})}\n\n"
+                else:
+                    yield f"data: {json.dumps({'type': 'complete', 'report': result_holder.get('report', '')})}\n\n"
+                break
+            else:
+                yield f"data: {json.dumps(event)}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
